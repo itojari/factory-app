@@ -446,14 +446,38 @@ function switchTab(tab) {
   if (tab === 'decisions') loadDecisions();
 }
 
-function extractDateFromHeadline(headline) {
-  if (!headline) return null;
-  // 見出し先頭の "YYYY.M.D" や "YYYY/M/D" 形式の日付を抽出
-  const m = headline.match(/^(\d{4})[./](\d{1,2})[./](\d{1,2})/);
-  if (!m) return null;
-  const [, y, mo, d] = m;
-  return new Date(parseInt(y), parseInt(mo) - 1, parseInt(d)).getTime();
+// 文字の先頭にある日付を読み取る（全角・半角、. / - 年月日、令和、先頭の空白・カッコ・【重要】のようなタグに対応）
+function extractDateFromHeadline(text) {
+  if (!text) return null;
+  const s = String(text).normalize('NFKC').trim();
+  const parse = (f) => {
+    let m = f.match(/^(\d{4})\s*[.\/\-年]\s*(\d{1,2})\s*[.\/\-月]\s*(\d{1,2})/);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3]).getTime();
+    m = f.match(/^令和\s*(\d{1,2})\s*[.\/\-年]\s*(\d{1,2})\s*[.\/\-月]\s*(\d{1,2})/);
+    if (m) return new Date(2018 + +m[1], +m[2] - 1, +m[3]).getTime();
+    return null;
+  };
+  // ① 先頭のカッコ記号だけ除く: (2026.8.4) や 【2026.8.4】 / ② 先頭の【重要】のようなタグごと除く
+  const forms = [
+    s.replace(/^[【\[\(「『\s]+/, ''),
+    s.replace(/^(?:[【\[\(「『][^】\]\)」』]*[】\]\)」』]\s*)+/, ''),
+  ];
+  for (const f of forms) { const t = parse(f); if (t !== null) return t; }
+  return null;
 }
+
+// 日付の新しい順。日付が読み取れないものは登録日時で代用。同じ日は登録が新しい方を上に
+function compareByDateDesc(a, b, textOf) {
+  const get = (x) => {
+    const t = extractDateFromHeadline(textOf(x));
+    return t !== null ? t : new Date(x.created_at).getTime();
+  };
+  const ta = get(a), tb = get(b);
+  if (tb !== ta) return tb - ta;
+  return new Date(b.created_at) - new Date(a.created_at);
+}
+const byHeadline = (a, b) => compareByDateDesc(a, b, x => x.headline);
+const byNearMissDate = (a, b) => compareByDateDesc(a, b, x => extractDateFromHeadline(x.date) !== null ? x.date : x.headline);
 
 async function loadUpdates() {
   document.getElementById('updates-list').innerHTML = '<div class="loading"><div class="spinner"></div>読み込み中...</div>';
@@ -463,13 +487,7 @@ async function loadUpdates() {
     .limit(1000);
   if (error) { showToast('エラー: ' + error.message); return; }
   // 見出しの日付があれば日付で、なければ作成日時でソート（降順）
-  data.sort((a, b) => {
-    const da = extractDateFromHeadline(a.headline);
-    const db_ = extractDateFromHeadline(b.headline);
-    const ta = da !== null ? da : new Date(a.created_at).getTime();
-    const tb = db_ !== null ? db_ : new Date(b.created_at).getTime();
-    return tb - ta;
-  });
+  data.sort(byHeadline);
   const el = document.getElementById('updates-list');
   if (!data.length) { el.innerHTML = '<div class="empty">まだ登録されていません</div>'; return; }
   el.innerHTML = data.map(e => `
@@ -504,6 +522,7 @@ async function loadDisasters() {
   if (error) { showToast('エラー: ' + error.message); return; }
   const el = document.getElementById('disasters-list');
   if (!data || !data.length) { el.innerHTML = '<div class="empty">まだ登録されていません</div>'; return; }
+  data.sort(byHeadline);
   disasterCache = data;
   el.innerHTML = data.map(d => `
     <div class="factory-card" style="border-left:3px solid #DC2626" onclick="showDisaster('${d.id}')">
@@ -589,13 +608,7 @@ async function loadDecisions() {
   if (error) { showToast('エラー: ' + error.message); return; }
   const el = document.getElementById('decisions-list');
   if (!data || !data.length) { el.innerHTML = '<div class="empty">まだ登録されていません</div>'; return; }
-  data.sort((a, b) => {
-    const da = extractDateFromHeadline(a.headline);
-    const db_ = extractDateFromHeadline(b.headline);
-    const ta = da !== null ? da : new Date(a.created_at).getTime();
-    const tb = db_ !== null ? db_ : new Date(b.created_at).getTime();
-    return tb - ta;
-  });
+  data.sort(byHeadline);
   decisionCache = data;
   el.innerHTML = data.map(d => `
     <div class="factory-card" style="border-left:3px solid #2563EB" onclick="showDecision('${d.id}')">
@@ -686,6 +699,7 @@ async function loadNearMisses() {
   if (error) { showToast('エラー: ' + error.message); return; }
   const el = document.getElementById('nearmisses-list');
   if (!data || !data.length) { el.innerHTML = '<div class="empty">まだ報告されていません</div>'; return; }
+  data.sort(byNearMissDate);
   nearMissCache = data;
   el.innerHTML = data.map(n => `
     <div class="factory-card" style="border-left:3px solid #F59E0B" onclick="showNearMiss('${n.id}')">
@@ -854,13 +868,7 @@ function backToList() {
 
 
 function renderDetail(entries) {
-  const sortByHeadlineDate = (a, b) => {
-    const da = extractDateFromHeadline(a.headline);
-    const db_ = extractDateFromHeadline(b.headline);
-    const ta = da !== null ? da : new Date(a.created_at).getTime();
-    const tb = db_ !== null ? db_ : new Date(b.created_at).getTime();
-    return tb - ta;
-  };
+  const sortByHeadlineDate = byHeadline;
   const cautions = entries.filter(e => e.cat === 'caution').sort(sortByHeadlineDate);
   const troubles = entries.filter(e => e.cat === 'trouble').sort(sortByHeadlineDate);
   const contacts = entries.filter(e => e.cat === 'contact');
